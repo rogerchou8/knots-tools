@@ -72,7 +72,9 @@ async function lookupIP(ip, waitForRequestSlot, providerState) {
             }
 
             if (response.ok) {
-                return resultFor(ip, "暂无公网定位信息", "未知", "location_unavailable");
+                // 主服务有时会返回 200，但用 "-" 表示没有定位数据。
+                // 这种情况继续使用备用服务，而不是直接显示“未知”。
+                break;
             }
 
             if (response.status !== 429 && response.status < 500) {
