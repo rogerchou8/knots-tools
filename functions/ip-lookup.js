@@ -1,8 +1,9 @@
 const MAX_IPS_PER_REQUEST = 100;
 const MAX_CONCURRENCY = 4;
 const REQUEST_INTERVAL_MS = 250;
-const REQUEST_TIMEOUT_MS = 8000;
-const MAX_ATTEMPTS = 3;
+const PRIMARY_TIMEOUT_MS = 4000;
+const FALLBACK_TIMEOUT_MS = 8000;
+const MAX_PRIMARY_ATTEMPTS = 2;
 
 export async function onRequestPost({ request }) {
     try {
@@ -23,13 +24,14 @@ export async function onRequestPost({ request }) {
         // FreeIPAPI 会对瞬时大量并发返回 429。限制并发和启动间隔，
         // 并在限流时退避重试，避免整批结果都变成“未知”。
         const waitForRequestSlot = createRateLimiter(REQUEST_INTERVAL_MS);
+        const providerState = { primaryUnavailable: false };
         const resultCache = new Map();
         const results = await mapWithConcurrency(
             ipList,
             MAX_CONCURRENCY,
             ip => {
                 if (!resultCache.has(ip)) {
-                    resultCache.set(ip, lookupIP(ip, waitForRequestSlot));
+                    resultCache.set(ip, lookupIP(ip, waitForRequestSlot, providerState));
                 }
                 return resultCache.get(ip);
             }
@@ -49,18 +51,19 @@ export async function onRequestPost({ request }) {
     }
 }
 
-async function lookupIP(ip, waitForRequestSlot) {
+async function lookupIP(ip, waitForRequestSlot, providerState) {
     if (!isValidIP(ip)) {
         return resultFor(ip, "无效 IP 地址", "未知", "invalid_ip");
     }
 
     let lastStatus = 0;
 
-    for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
+    for (let attempt = 1; !providerState.primaryUnavailable && attempt <= MAX_PRIMARY_ATTEMPTS; attempt++) {
         try {
             await waitForRequestSlot();
             const { response, data } = await fetchJSON(
-                `https://free.freeipapi.com/api/v1/json/${encodeURIComponent(ip)}`
+                `https://free.freeipapi.com/api/v1/json/${encodeURIComponent(ip)}`,
+                PRIMARY_TIMEOUT_MS
             );
             lastStatus = response.status;
 
@@ -76,25 +79,52 @@ async function lookupIP(ip, waitForRequestSlot) {
                 break;
             }
 
-            if (attempt < MAX_ATTEMPTS) {
+            if (attempt < MAX_PRIMARY_ATTEMPTS) {
                 const retryAfter = parseRetryAfter(response.headers.get("Retry-After"));
                 await delay(retryAfter ?? 500 * (2 ** (attempt - 1)));
             }
         } catch (err) {
             console.warn(`FreeIPAPI lookup failed for ${ip} (attempt ${attempt})`, err);
-            if (attempt < MAX_ATTEMPTS) {
-                await delay(500 * (2 ** (attempt - 1)));
-            }
+            // Cloudflare Pages 无法连接主服务时，本批后续 IP 直接使用备用源。
+            providerState.primaryUnavailable = true;
+            break;
         }
     }
 
     console.warn(`FreeIPAPI lookup unavailable for ${ip}: HTTP ${lastStatus || "network error"}`);
+    return lookupWithFallback(ip);
+}
+
+async function lookupWithFallback(ip) {
+    try {
+        const { response, data } = await fetchJSON(
+            `https://ipwho.is/${encodeURIComponent(ip)}?fields=success,message,country_code,region,city`,
+            FALLBACK_TIMEOUT_MS
+        );
+
+        if (response.ok && data?.success !== false && data?.country_code) {
+            return locationResult(ip, {
+                countryCode: data.country_code,
+                regionName: data.region,
+                cityName: data.city
+            });
+        }
+
+        if (response.ok && data?.success === false) {
+            return resultFor(ip, "暂无公网定位信息", "未知", "location_unavailable");
+        }
+
+        console.warn(`ipwho.is lookup unavailable for ${ip}: HTTP ${response.status}`);
+    } catch (err) {
+        console.warn(`ipwho.is lookup failed for ${ip}`, err);
+    }
+
     return resultFor(ip, "定位服务暂时不可用", "未知", "provider_unavailable");
 }
 
-async function fetchJSON(url) {
+async function fetchJSON(url, timeoutMs) {
     const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+    const timeout = setTimeout(() => controller.abort(), timeoutMs);
 
     try {
         const response = await fetch(url, {
