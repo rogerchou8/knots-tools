@@ -112,13 +112,36 @@ async function lookupWithFallback(ip) {
             });
         }
 
-        if (response.status === 404) {
-            return resultFor(ip, "暂无公网定位信息", "未知", "location_unavailable");
-        }
-
         console.warn(`country.is lookup unavailable for ${ip}: HTTP ${response.status}`);
     } catch (err) {
         console.warn(`country.is lookup failed for ${ip}`, err);
+    }
+
+    return lookupWithSecondaryFallback(ip);
+}
+
+async function lookupWithSecondaryFallback(ip) {
+    try {
+        const { response, data } = await fetchJSON(
+            `https://api.ipapi.is/?q=${encodeURIComponent(ip)}`,
+            FALLBACK_TIMEOUT_MS
+        );
+
+        if (response.ok && data?.country && data?.is_bogon !== true) {
+            return locationResult(ip, {
+                countryCode: data.country,
+                regionName: data.region,
+                cityName: data.city,
+            });
+        }
+
+        if (response.ok && data?.is_bogon === true) {
+            return resultFor(ip, "暂无公网定位信息", "未知", "location_unavailable");
+        }
+
+        console.warn(`ipapi.is lookup unavailable for ${ip}: HTTP ${response.status}`);
+    } catch (err) {
+        console.warn(`ipapi.is lookup failed for ${ip}`, err);
     }
 
     return resultFor(ip, "定位服务暂时不可用", "未知", "provider_unavailable");
