@@ -142,6 +142,7 @@
     <section id="fofaIpLoc">
       <h3>4️⃣ IP 定位工具</h3>
       <textarea id="fofaInput" placeholder="每行一个 IP 地址"></textarea>
+      <p style="margin: 6px 0; color: #666; font-size: 14px;">提示：每行输入一个 IP，单次最多查询 100 个 IP。</p>
       <!-- <button onclick="extractIPs()">提取 IP</button> -->
       <button onclick="lookupViaAPI()">🌍 IP 定位</button>
       <!-- 引入外部 JS -->
@@ -239,18 +240,43 @@
 
     async function lookupViaAPI() {
       const input = document.getElementById("fofaInput").value;
-      const res = await fetch('/ip-lookup', {
-        method: "POST",
-        body: input
-      });
+      const output = document.getElementById("out4");
 
-      const data = await res.json();
-      document.getElementById("out4").textContent = data.map(d => d.info).join("\n");
-      document.getElementById("out4-ip").textContent = data.map(d => d.ip).join("\n");
+      if (!input.trim()) {
+        output.textContent = "请先输入 IP 地址。";
+        return;
+      }
 
-      locationResults = data;  // 保存所有结果
-      updateCountryFilterOptions();  // 重建国家选项
-      applyCountryFilter();          // 显示筛选结果
+      const ipCount = input.split(/\r?\n/).map(ip => ip.trim()).filter(Boolean).length;
+      if (ipCount > 100) {
+        output.textContent = `单次最多查询 100 个 IP，当前输入了 ${ipCount} 个，请分批查询。`;
+        return;
+      }
+
+      output.textContent = "🌐 正在定位中，请稍等...";
+
+      try {
+        const res = await fetch('/ip-lookup', {
+          method: "POST",
+          headers: { "Content-Type": "text/plain; charset=utf-8" },
+          body: input
+        });
+
+        if (!res.ok) {
+          throw new Error(await res.text() || `请求失败（HTTP ${res.status}）`);
+        }
+
+        const data = await res.json();
+        locationResults = data;  // 保存所有结果
+        updateCountryFilterOptions();  // 重建国家选项
+        applyCountryFilter();          // 显示筛选结果
+      } catch (err) {
+        console.error("IP 定位请求失败:", err);
+        locationResults = [];
+        filteredResults = [];
+        output.textContent = `定位失败：${err.message || "服务暂时不可用"}`;
+        document.getElementById("out4-ip").textContent = "";
+      }
     }
 
   </script>
