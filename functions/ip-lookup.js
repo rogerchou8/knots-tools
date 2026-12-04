@@ -98,25 +98,25 @@ async function lookupIP(ip, waitForRequestSlot, providerState) {
 async function lookupWithFallback(ip) {
     try {
         const { response, data } = await fetchJSON(
-            `https://ipwho.is/${encodeURIComponent(ip)}?fields=success,message,country_code,region,city`,
+            `https://api.country.is/${encodeURIComponent(ip)}?fields=city,subdivision`,
             FALLBACK_TIMEOUT_MS
         );
 
-        if (response.ok && data?.success !== false && data?.country_code) {
+        if (response.ok && data?.country) {
             return locationResult(ip, {
-                countryCode: data.country_code,
-                regionName: data.region,
-                cityName: data.city
+                countryCode: data.country,
+                regionName: data.subdivision,
+                cityName: data.city,
             });
         }
 
-        if (response.ok && data?.success === false) {
+        if (response.status === 404) {
             return resultFor(ip, "暂无公网定位信息", "未知", "location_unavailable");
         }
 
-        console.warn(`ipwho.is lookup unavailable for ${ip}: HTTP ${response.status}`);
+        console.warn(`country.is lookup unavailable for ${ip}: HTTP ${response.status}`);
     } catch (err) {
-        console.warn(`ipwho.is lookup failed for ${ip}`, err);
+        console.warn(`country.is lookup failed for ${ip}`, err);
     }
 
     return resultFor(ip, "定位服务暂时不可用", "未知", "provider_unavailable");
